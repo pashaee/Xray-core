@@ -35,3 +35,29 @@ func TestPeriodicTaskStop(t *testing.T) {
 	}
 	common.Must(task.Close())
 }
+
+func TestPeriodicJitterApplied(t *testing.T) {
+	var calls atomic.Int64
+	var jitterCalls atomic.Int64
+	task := &Periodic{
+		Interval: 10 * time.Millisecond,
+		Execute: func() error {
+			calls.Add(1)
+			return nil
+		},
+		Jitter: func(base time.Duration) time.Duration {
+			jitterCalls.Add(1)
+			return base
+		},
+	}
+	common.Must(task.Start())
+	time.Sleep(55 * time.Millisecond)
+	common.Must(task.Close())
+
+	if calls.Load() < 2 {
+		t.Fatalf("expected periodic task to run at least twice, got %d", calls.Load())
+	}
+	if jitterCalls.Load() == 0 {
+		t.Fatal("expected Jitter to be invoked")
+	}
+}

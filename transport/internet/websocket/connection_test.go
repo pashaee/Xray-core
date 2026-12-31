@@ -228,6 +228,28 @@ func TestIdleWatchdogDisabledWhenHeartbeatOff(t *testing.T) {
 	}
 }
 
+func TestJitterDuration(t *testing.T) {
+	base := 30 * time.Second
+
+	if got := jitterDuration(base, 0); got != base {
+		t.Fatalf("jitter=0 must keep fixed interval: got %v want %v", got, base)
+	}
+
+	lo := time.Duration(float64(base) * 0.8)
+	hi := time.Duration(float64(base) * 1.2)
+	seen := make(map[time.Duration]struct{})
+	for i := 0; i < 200; i++ {
+		got := jitterDuration(base, 20)
+		if got < lo || got > hi {
+			t.Fatalf("jitter=20 out of range [%v,%v]: %v", lo, hi, got)
+		}
+		seen[got] = struct{}{}
+	}
+	if len(seen) < 2 {
+		t.Fatal("jitter=20 produced identical intervals; distribution is not varying")
+	}
+}
+
 // pipeListener hands out pre-made net.Conn values (net.Pipe ends) to an http.Server.
 type pipeListener struct {
 	conns  chan net.Conn

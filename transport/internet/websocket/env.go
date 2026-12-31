@@ -14,13 +14,16 @@ const (
 	defaultHeartbeatSeconds        = 30
 	defaultIdleTimeoutSeconds      = 120
 	defaultReadHeaderTimeoutSecond = 30
+	defaultHeartbeatJitterPercent  = 20
+	maxHeartbeatJitterPercent      = 50
 )
 
 var (
-	heartbeatEnv       = platform.NewEnvFlag("xray.ws.heartbeat.seconds")
-	idleTimeoutEnv     = platform.NewEnvFlag("xray.ws.idle.timeout.seconds")
+	heartbeatEnv         = platform.NewEnvFlag("xray.ws.heartbeat.seconds")
+	idleTimeoutEnv       = platform.NewEnvFlag("xray.ws.idle.timeout.seconds")
 	readHeaderTimeoutEnv = platform.NewEnvFlag("xray.ws.read.header.timeout.seconds")
-	trustCFIPEnv       = platform.NewEnvFlag("xray.ws.trust.cf.ip")
+	trustCFIPEnv         = platform.NewEnvFlag("xray.ws.trust.cf.ip")
+	heartbeatJitterEnv   = platform.NewEnvFlag("xray.ws.heartbeat.jitter.percent")
 )
 
 const envNotSet = "\x00NOT_SET"
@@ -76,6 +79,22 @@ func resolveReadHeaderTimeout(ctx context.Context) time.Duration {
 		errors.LogWarning(ctx, "websocket: XRAY_WS_READ_HEADER_TIMEOUT_SECONDS=0 disables ReadHeaderTimeout (slowloris risk on non-loopback)")
 	}
 	return timeout
+}
+
+// resolveHeartbeatJitterPercent returns the heartbeat jitter percentage.
+// Unset -> 20; 0 disables jitter (fixed interval, phase-2 behavior); valid range 0..50;
+// invalid or out-of-range values log a warning and fall back to 20.
+func resolveHeartbeatJitterPercent(ctx context.Context) int {
+	raw := heartbeatJitterEnv.GetValue(func() string { return envNotSet })
+	if raw == envNotSet {
+		return defaultHeartbeatJitterPercent
+	}
+	v, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || v < 0 || v > maxHeartbeatJitterPercent {
+		errors.LogWarning(ctx, "websocket: invalid XRAY_WS_HEARTBEAT_JITTER_PERCENT=", raw, ", using default ", defaultHeartbeatJitterPercent)
+		return defaultHeartbeatJitterPercent
+	}
+	return v
 }
 
 // trustCFIPEnabled reports whether CF-Connecting-IP / X-Forwarded-For extraction is enabled.

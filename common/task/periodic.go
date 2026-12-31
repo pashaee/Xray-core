@@ -11,10 +11,20 @@ type Periodic struct {
 	Interval time.Duration
 	// Execute is the task function
 	Execute func() error
+	// Jitter, if non-nil, maps the base Interval to the delay before the next run.
+	// A nil Jitter keeps the exact Interval, so existing users see no behavior change.
+	Jitter func(time.Duration) time.Duration
 
 	access  sync.Mutex
 	timer   *time.Timer
 	running bool
+}
+
+func (t *Periodic) nextInterval() time.Duration {
+	if t.Jitter != nil {
+		return t.Jitter(t.Interval)
+	}
+	return t.Interval
 }
 
 func (t *Periodic) hasClosed() bool {
@@ -43,7 +53,7 @@ func (t *Periodic) checkedExecute() error {
 		return nil
 	}
 
-	t.timer = time.AfterFunc(t.Interval, func() {
+	t.timer = time.AfterFunc(t.nextInterval(), func() {
 		t.checkedExecute()
 	})
 
@@ -58,7 +68,7 @@ func (t *Periodic) Start() error {
 		return nil
 	}
 	t.running = true
-	t.timer = time.AfterFunc(t.Interval, func() {
+	t.timer = time.AfterFunc(t.nextInterval(), func() {
 		t.checkedExecute()
 	})
 	t.access.Unlock()

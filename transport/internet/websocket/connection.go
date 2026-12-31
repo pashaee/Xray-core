@@ -3,6 +3,7 @@ package websocket
 import (
 	"context"
 	"io"
+	"math/rand/v2"
 	"net"
 	"time"
 
@@ -11,6 +12,16 @@ import (
 	"github.com/xtls/xray-core/common/task"
 	"github.com/xtls/xray-core/common/websocket"
 )
+
+// jitterDuration spreads base by +/- percent percent so reconnecting clients do not
+// keep their heartbeats in phase. percent <= 0 returns base unchanged.
+func jitterDuration(base time.Duration, percent int) time.Duration {
+	if percent <= 0 || base <= 0 {
+		return base
+	}
+	delta := float64(base) * float64(percent) / 100
+	return time.Duration(float64(base) + (rand.Float64()*2-1)*delta)
+}
 
 // connection is a WebSocket connection with a "virtual" remote address, which may come from X-Forwarded-For,
 // and early data in front of what it reads.
@@ -38,6 +49,7 @@ func newConnection(conn *websocket.Conn, remoteAddr net.Addr, extraReader io.Rea
 		c.reader = io.MultiReader(extraReader, conn)
 	}
 	if heartbeatPeriod > 0 {
+		jitterPercent := resolveHeartbeatJitterPercent(context.Background())
 		c.keepalive = &task.Periodic{
 			Interval: heartbeatPeriod,
 			Execute: func() error {
@@ -48,6 +60,11 @@ func newConnection(conn *websocket.Conn, remoteAddr net.Addr, extraReader io.Rea
 				}
 				return nil
 			},
+		}
+		if jitterPercent > 0 {
+			c.keepalive.Jitter = func(base time.Duration) time.Duration {
+				return jitterDuration(base, jitterPercent)
+			}
 		}
 		c.keepalive.Start()
 	}

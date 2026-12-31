@@ -47,6 +47,65 @@ func TestResolveHeartbeatPeriod(t *testing.T) {
 	}
 }
 
+func TestResolveReadHeaderTimeout(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name   string
+		env    string
+		envSet bool
+		want   time.Duration
+	}{
+		{name: "unset default 30", want: 30 * time.Second},
+		{name: "positive", env: "12", envSet: true, want: 12 * time.Second},
+		{name: "zero disables", env: "0", envSet: true, want: 0},
+		{name: "legacy 4", env: "4", envSet: true, want: 4 * time.Second},
+		{name: "invalid falls back 30", env: "xyz", envSet: true, want: 30 * time.Second},
+		{name: "negative falls back 30", env: "-1", envSet: true, want: 30 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.envSet {
+				t.Setenv("XRAY_WS_READ_HEADER_TIMEOUT_SECONDS", tc.env)
+			} else {
+				unsetEnv(t, "XRAY_WS_READ_HEADER_TIMEOUT_SECONDS")
+			}
+			if got := resolveReadHeaderTimeout(ctx); got != tc.want {
+				t.Fatalf("resolveReadHeaderTimeout = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveHeartbeatJitterPercent(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name   string
+		env    string
+		envSet bool
+		want   int
+	}{
+		{name: "unset default 20", want: 20},
+		{name: "zero disables", env: "0", envSet: true, want: 0},
+		{name: "valid 35", env: "35", envSet: true, want: 35},
+		{name: "max 50", env: "50", envSet: true, want: 50},
+		{name: "above max falls back 20", env: "51", envSet: true, want: 20},
+		{name: "negative falls back 20", env: "-1", envSet: true, want: 20},
+		{name: "invalid falls back 20", env: "abc", envSet: true, want: 20},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.envSet {
+				t.Setenv("XRAY_WS_HEARTBEAT_JITTER_PERCENT", tc.env)
+			} else {
+				unsetEnv(t, "XRAY_WS_HEARTBEAT_JITTER_PERCENT")
+			}
+			if got := resolveHeartbeatJitterPercent(ctx); got != tc.want {
+				t.Fatalf("resolveHeartbeatJitterPercent = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestResolveIdleTimeout(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
