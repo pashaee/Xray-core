@@ -76,6 +76,8 @@ type Listener struct {
 	addConn         internet.ConnHandler
 	heartbeatPeriod time.Duration
 	idleTimeout     time.Duration
+	statsStop       chan struct{}
+	statsCloseOnce  sync.Once
 }
 
 func ListenWS(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, addConn internet.ConnHandler) (internet.Listener, error) {
@@ -88,6 +90,10 @@ func ListenWS(ctx context.Context, address net.Address, port net.Port, streamSet
 	l.heartbeatPeriod = resolveHeartbeatPeriod(wsSettings.HeartbeatPeriod, ctx)
 	l.idleTimeout = resolveIdleTimeout(l.heartbeatPeriod, ctx)
 	errors.LogInfo(ctx, "websocket: heartbeat period ", l.heartbeatPeriod, ", idle timeout ", l.idleTimeout)
+	if statsInterval := resolveStatsLogInterval(ctx); statsInterval > 0 {
+		l.statsStop = make(chan struct{})
+		go l.logStatsLoop(statsInterval)
+	}
 	if l.config != nil {
 		if streamSettings.SocketSettings == nil {
 			streamSettings.SocketSettings = &internet.SocketConfig{}
@@ -146,8 +152,29 @@ func (ln *Listener) Addr() net.Addr {
 	return ln.listener.Addr()
 }
 
+func (ln *Listener) logStatsLoop(interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ln.statsStop:
+			return
+		case <-ticker.C:
+			active, ping, idle, normal, pings, pongs := statsSnapshot()
+			errors.LogInfo(ln.ctx, "websocket: stats active=", active,
+				" closed{ping=", ping, ",idle=", idle, ",normal=", normal, "}",
+				" pings=", pings, " pongs=", pongs)
+		}
+	}
+}
+
 // Close implements net.Listener.Close().
 func (ln *Listener) Close() error {
+	ln.statsCloseOnce.Do(func() {
+		if ln.statsStop != nil {
+			close(ln.statsStop)
+		}
+	})
 	if err := ln.server.Close(); err != nil {
 		return err
 	}

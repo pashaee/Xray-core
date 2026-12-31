@@ -52,6 +52,12 @@ type Conn struct {
 	answering atomic.Bool
 
 	lastActivity atomic.Int64 // unix nano of the last successfully read frame
+	pongs        atomic.Int64 // number of pong frames received
+}
+
+// PongCount returns the number of pong frames received on this connection.
+func (c *Conn) PongCount() int64 {
+	return c.pongs.Load()
 }
 
 func (c *Conn) touch() {
@@ -174,6 +180,7 @@ func (c *Conn) nextFrame() error {
 			c.answer(opPong, payload)
 		case opPong:
 			// Payload is discarded; touch above already recorded the activity.
+			c.pongs.Add(1)
 		case opClose:
 			c.answer(opClose, payload)
 			if size >= 2 && binary.BigEndian.Uint16(payload) != 1000 {

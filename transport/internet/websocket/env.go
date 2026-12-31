@@ -16,6 +16,7 @@ const (
 	defaultReadHeaderTimeoutSecond = 90
 	defaultHeartbeatJitterPercent  = 20
 	maxHeartbeatJitterPercent      = 50
+	defaultStatsLogSeconds         = 300
 )
 
 var (
@@ -24,6 +25,7 @@ var (
 	readHeaderTimeoutEnv = platform.NewEnvFlag("xray.ws.read.header.timeout.seconds")
 	trustCFIPEnv         = platform.NewEnvFlag("xray.ws.trust.cf.ip")
 	heartbeatJitterEnv   = platform.NewEnvFlag("xray.ws.heartbeat.jitter.percent")
+	statsLogSecondsEnv   = platform.NewEnvFlag("xray.ws.stats.log.seconds")
 )
 
 const envNotSet = "\x00NOT_SET"
@@ -81,6 +83,12 @@ func resolveReadHeaderTimeout(ctx context.Context) time.Duration {
 		errors.LogWarning(ctx, "websocket: XRAY_WS_READ_HEADER_TIMEOUT_SECONDS=0 disables ReadHeaderTimeout (slowloris risk on non-loopback)")
 	}
 	return timeout
+}
+
+// resolveStatsLogInterval returns how often the aggregated stats line is logged.
+// Unset -> 300s; 0 disables the periodic stats log.
+func resolveStatsLogInterval(ctx context.Context) time.Duration {
+	return envSeconds(statsLogSecondsEnv, defaultStatsLogSeconds, ctx, "XRAY_WS_STATS_LOG_SECONDS")
 }
 
 // resolveHeartbeatJitterPercent returns the heartbeat jitter percentage.

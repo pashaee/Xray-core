@@ -135,3 +135,31 @@ func TestResolveIdleTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveStatsLogInterval(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name   string
+		env    string
+		envSet bool
+		want   time.Duration
+	}{
+		{name: "unset default 300", want: 300 * time.Second},
+		{name: "zero disables", env: "0", envSet: true, want: 0},
+		{name: "positive", env: "60", envSet: true, want: 60 * time.Second},
+		{name: "invalid falls back 300", env: "abc", envSet: true, want: 300 * time.Second},
+		{name: "negative falls back 300", env: "-1", envSet: true, want: 300 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.envSet {
+				t.Setenv("XRAY_WS_STATS_LOG_SECONDS", tc.env)
+			} else {
+				unsetEnv(t, "XRAY_WS_STATS_LOG_SECONDS")
+			}
+			if got := resolveStatsLogInterval(ctx); got != tc.want {
+				t.Fatalf("resolveStatsLogInterval = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

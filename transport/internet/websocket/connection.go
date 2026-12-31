@@ -5,6 +5,8 @@ import (
 	"io"
 	"math/rand/v2"
 	"net"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xtls/xray-core/common"
@@ -31,6 +33,9 @@ type connection struct {
 	remoteAddr net.Addr
 	keepalive  *task.Periodic
 	watchdog   *task.Periodic
+
+	closeOnce sync.Once
+	lastPongs atomic.Int64
 }
 
 func NewConnection(conn *websocket.Conn, remoteAddr net.Addr, extraReader io.Reader, heartbeatPeriod uint32) *connection {
@@ -40,6 +45,7 @@ func NewConnection(conn *websocket.Conn, remoteAddr net.Addr, extraReader io.Rea
 // newServerConnection is the server-side constructor. It enables the inbound-inactivity watchdog
 // when idleTimeout > 0 and heartbeats are active.
 func newServerConnection(conn *websocket.Conn, remoteAddr net.Addr, extraReader io.Reader, heartbeatPeriod, idleTimeout time.Duration) *connection {
+	activeConns.Add(1)
 	return newConnection(conn, remoteAddr, extraReader, heartbeatPeriod, idleTimeout)
 }
 
@@ -54,10 +60,12 @@ func newConnection(conn *websocket.Conn, remoteAddr net.Addr, extraReader io.Rea
 			Interval: heartbeatPeriod,
 			Execute: func() error {
 				if err := conn.Ping(); err != nil {
-					errors.LogInfo(context.Background(), "websocket: ping failed for ", remoteAddr, ": ", err)
-					c.Close()
+					errors.LogDebug(context.Background(), "websocket: ping failed for ", remoteAddr, ": ", err)
+					c.closeWithReason(closeReasonPingFailed)
 					return err
 				}
+				pingsSent.Add(1)
+				c.syncPongs()
 				return nil
 			},
 		}
@@ -77,9 +85,10 @@ func newConnection(conn *websocket.Conn, remoteAddr net.Addr, extraReader io.Rea
 		c.watchdog = &task.Periodic{
 			Interval: checkInterval,
 			Execute: func() error {
+				c.syncPongs()
 				if last := conn.LastActivity(); !last.IsZero() && time.Since(last) > idleTimeout {
-					errors.LogInfo(context.Background(), "websocket: closing idle connection (no inbound activity) for ", remoteAddr)
-					c.Close()
+					errors.LogDebug(context.Background(), "websocket: closing idle connection (no inbound activity) for ", remoteAddr)
+					c.closeWithReason(closeReasonIdle)
 					return errors.New("idle timeout")
 				}
 				return nil
@@ -91,10 +100,40 @@ func newConnection(conn *websocket.Conn, remoteAddr net.Addr, extraReader io.Rea
 }
 
 func (c *connection) Read(b []byte) (int, error) {
-	return c.reader.Read(b)
+	n, err := c.reader.Read(b)
+	c.syncPongs()
+	return n, err
+}
+
+// syncPongs folds the connection's pong counter into the package-level counter.
+// It is called from Read and from the periodic tasks because a pong-only read
+// stays blocked inside nextFrame and never returns to Read.
+func (c *connection) syncPongs() {
+	p := c.Conn.PongCount()
+	if p > c.lastPongs.Load() {
+		prev := c.lastPongs.Swap(p)
+		if p > prev {
+			pongsReceived.Add(p - prev)
+		}
+	}
 }
 
 func (c *connection) Close() error {
+	return c.closeWithReason(closeReasonNormal)
+}
+
+func (c *connection) closeWithReason(reason int32) error {
+	c.closeOnce.Do(func() {
+		activeConns.Add(-1)
+		switch reason {
+		case closeReasonPingFailed:
+			closedPingFailed.Add(1)
+		case closeReasonIdle:
+			closedIdle.Add(1)
+		default:
+			closedNormal.Add(1)
+		}
+	})
 	common.CloseIfExists(c.keepalive)
 	common.CloseIfExists(c.watchdog)
 	done := make(chan error, 1)

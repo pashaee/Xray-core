@@ -87,6 +87,7 @@ func TestPingFailureClosesConnection(t *testing.T) {
 	defer cleanup()
 
 	c := newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 50*time.Millisecond, 0)
+	defer c.Close()
 	wrapped.fail.Store(true)
 
 	done := make(chan error, 1)
@@ -110,6 +111,7 @@ func TestIdleWatchdogClosesSilentClient(t *testing.T) {
 	defer cleanup()
 
 	c := newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 50*time.Millisecond, 150*time.Millisecond)
+	defer c.Close()
 
 	done := make(chan error, 1)
 	go func() {
@@ -132,6 +134,7 @@ func TestIdleWatchdogKeepsPongingClientAlive(t *testing.T) {
 	defer cleanup()
 
 	c := newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 50*time.Millisecond, 150*time.Millisecond)
+	defer c.Close()
 
 	// Client reads so it answers server pings with pongs.
 	go io.Copy(io.Discard, client)
@@ -154,6 +157,7 @@ func TestIdleWatchdogKeepsActiveClientAlive(t *testing.T) {
 	defer cleanup()
 
 	c := newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 50*time.Millisecond, 150*time.Millisecond)
+	defer c.Close()
 
 	closed := make(chan error, 1)
 	go func() {
@@ -195,6 +199,7 @@ func TestIdleWatchdogDisabledByZero(t *testing.T) {
 	defer cleanup()
 
 	c := newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 50*time.Millisecond, 0)
+	defer c.Close()
 
 	closed := make(chan error, 1)
 	go func() {
@@ -214,6 +219,7 @@ func TestIdleWatchdogDisabledWhenHeartbeatOff(t *testing.T) {
 	defer cleanup()
 
 	c := newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 0, 150*time.Millisecond)
+	defer c.Close()
 
 	closed := make(chan error, 1)
 	go func() {
@@ -400,6 +406,7 @@ func TestConcurrentCloseNoPanic(t *testing.T) {
 	defer cleanup()
 
 	c := newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 50*time.Millisecond, 150*time.Millisecond)
+	defer c.Close()
 
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
@@ -420,5 +427,115 @@ func TestConcurrentCloseNoPanic(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("concurrent Close deadlocked")
+	}
+}
+
+// TestStatsCountersByCloseReason verifies the M4 observability counters:
+// active gauge increments on newServerConnection, decrements exactly once on Close,
+// and the closed-by-reason counters classify normal, ping-failure and idle closes.
+func TestStatsCountersByCloseReason(t *testing.T) {
+	resetStatsForTest()
+	t.Cleanup(resetStatsForTest)
+
+	// Normal close.
+	_, server, _, cleanup := newTestWSPair(t)
+	c := newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 0, 0)
+	if active, _, _, _, _, _ := statsSnapshot(); active != 1 {
+		t.Fatalf("active after newServerConnection = %d, want 1", active)
+	}
+	c.Close()
+	cleanup()
+	if active, ping, idle, normal, _, _ := statsSnapshot(); active != 0 || normal != 1 || ping != 0 || idle != 0 {
+		t.Fatalf("after normal close: active=%d ping=%d idle=%d normal=%d", active, ping, idle, normal)
+	}
+
+	// Ping failure close.
+	_, server, wrapped, cleanup := newTestWSPair(t)
+	c = newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 50*time.Millisecond, 0)
+	wrapped.fail.Store(true)
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Read(make([]byte, 1))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected read error after ping failure")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("connection was not closed after ping failure")
+	}
+	c.Close()
+	cleanup()
+	if active, ping, idle, normal, _, _ := statsSnapshot(); active != 0 || ping != 1 || idle != 0 || normal != 1 {
+		t.Fatalf("after ping failure: active=%d ping=%d idle=%d normal=%d", active, ping, idle, normal)
+	}
+
+	// Idle watchdog close.
+	_, server, _, cleanup = newTestWSPair(t)
+	c = newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 50*time.Millisecond, 150*time.Millisecond)
+	done = make(chan error, 1)
+	go func() {
+		_, err := c.Read(make([]byte, 1))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected read error after idle watchdog")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("idle connection was not closed")
+	}
+	c.Close()
+	cleanup()
+	if active, ping, idle, normal, _, _ := statsSnapshot(); active != 0 || ping != 1 || idle != 1 || normal != 1 {
+		t.Fatalf("after idle close: active=%d ping=%d idle=%d normal=%d", active, ping, idle, normal)
+	}
+}
+
+// TestStatsPingsAndPongs verifies that successful pings increment pingsSent and that
+// pong frames read by the server increment pongsReceived, with the active gauge back to zero.
+func TestStatsPingsAndPongs(t *testing.T) {
+	resetStatsForTest()
+	t.Cleanup(resetStatsForTest)
+
+	client, server, _, cleanup := newTestWSPair(t)
+	defer cleanup()
+
+	c := newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 50*time.Millisecond, 0)
+	defer c.Close()
+
+	// Client reads so it answers server pings with pongs.
+	go io.Copy(io.Discard, client)
+
+	readDone := make(chan struct{})
+	go func() {
+		buf := make([]byte, 64)
+		for {
+			if _, err := c.Read(buf); err != nil {
+				close(readDone)
+				return
+			}
+		}
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_, _, _, _, pings, pongs := statsSnapshot()
+		if pings >= 2 && pongs >= 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pings/pongs did not increment: pings=%d pongs=%d", pings, pongs)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	c.Close()
+	<-readDone
+	if active, _, _, _, _, _ := statsSnapshot(); active != 0 {
+		t.Fatalf("active gauge after close = %d, want 0", active)
 	}
 }
