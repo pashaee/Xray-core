@@ -1,0 +1,227 @@
+package websocket
+
+import (
+	"context"
+	stderrors "errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	ws "github.com/xtls/xray-core/common/websocket"
+)
+
+type failWriteConn struct {
+	net.Conn
+	fail atomic.Bool
+}
+
+func (c *failWriteConn) Write(b []byte) (int, error) {
+	if c.fail.Load() {
+		return 0, stderrors.New("injected write failure")
+	}
+	return c.Conn.Write(b)
+}
+
+type wrapListener struct {
+	net.Listener
+	conns chan *failWriteConn
+}
+
+func (l *wrapListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	wc := &failWriteConn{Conn: c}
+	l.conns <- wc
+	return wc, nil
+}
+
+func newTestWSPair(t *testing.T) (client, server *ws.Conn, wrapped *failWriteConn, cleanup func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wl := &wrapListener{Listener: ln, conns: make(chan *failWriteConn, 1)}
+	serverCh := make(chan *ws.Conn, 1)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := ws.Upgrade(w, r, "")
+		if err != nil {
+			return
+		}
+		serverCh <- c
+	}))
+	srv.Listener = wl
+	srv.Start()
+
+	tcpConn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		srv.Close()
+		t.Fatal(err)
+	}
+	client, err = ws.Client(context.Background(), tcpConn, "/", http.Header{"Host": {"example.com"}})
+	if err != nil {
+		tcpConn.Close()
+		srv.Close()
+		t.Fatal(err)
+	}
+	server = <-serverCh
+	wrapped = <-wl.conns
+	cleanup = func() {
+		client.Close()
+		server.Close()
+		srv.Close()
+	}
+	return client, server, wrapped, cleanup
+}
+
+func TestPingFailureClosesConnection(t *testing.T) {
+	_, server, wrapped, cleanup := newTestWSPair(t)
+	defer cleanup()
+
+	c := newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 50*time.Millisecond, 0)
+	wrapped.fail.Store(true)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Read(make([]byte, 1))
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected read error after ping failure closed the connection")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("connection was not closed after ping failure")
+	}
+}
+
+func TestIdleWatchdogClosesSilentClient(t *testing.T) {
+	_, server, _, cleanup := newTestWSPair(t)
+	defer cleanup()
+
+	c := newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 50*time.Millisecond, 150*time.Millisecond)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Read(make([]byte, 1))
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected read error after idle watchdog closed the connection")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("idle connection was not closed")
+	}
+}
+
+func TestIdleWatchdogKeepsPongingClientAlive(t *testing.T) {
+	client, server, _, cleanup := newTestWSPair(t)
+	defer cleanup()
+
+	c := newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 50*time.Millisecond, 150*time.Millisecond)
+
+	// Client reads so it answers server pings with pongs.
+	go io.Copy(io.Discard, client)
+
+	closed := make(chan error, 1)
+	go func() {
+		_, err := c.Read(make([]byte, 1))
+		closed <- err
+	}()
+
+	select {
+	case err := <-closed:
+		t.Fatalf("connection closed despite pong activity: %v", err)
+	case <-time.After(400 * time.Millisecond):
+	}
+}
+
+func TestIdleWatchdogKeepsActiveClientAlive(t *testing.T) {
+	client, server, _, cleanup := newTestWSPair(t)
+	defer cleanup()
+
+	c := newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 50*time.Millisecond, 150*time.Millisecond)
+
+	closed := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 16)
+		for {
+			if _, err := c.Read(buf); err != nil {
+				closed <- err
+				return
+			}
+		}
+	}()
+
+	stop := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(40 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				if _, err := client.Write([]byte("x")); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	defer close(stop)
+
+	select {
+	case err := <-closed:
+		t.Fatalf("connection closed despite inbound data: %v", err)
+	case <-time.After(400 * time.Millisecond):
+	}
+}
+
+func TestIdleWatchdogDisabledByZero(t *testing.T) {
+	_, server, _, cleanup := newTestWSPair(t)
+	defer cleanup()
+
+	c := newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 50*time.Millisecond, 0)
+
+	closed := make(chan error, 1)
+	go func() {
+		_, err := c.Read(make([]byte, 1))
+		closed <- err
+	}()
+
+	select {
+	case err := <-closed:
+		t.Fatalf("connection closed with idle watchdog disabled: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func TestIdleWatchdogDisabledWhenHeartbeatOff(t *testing.T) {
+	_, server, _, cleanup := newTestWSPair(t)
+	defer cleanup()
+
+	c := newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 0, 150*time.Millisecond)
+
+	closed := make(chan error, 1)
+	go func() {
+		_, err := c.Read(make([]byte, 1))
+		closed <- err
+	}()
+
+	select {
+	case err := <-closed:
+		t.Fatalf("connection closed with heartbeat disabled: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+}

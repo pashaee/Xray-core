@@ -70,7 +70,9 @@ func Client(ctx context.Context, conn net.Conn, path string, header http.Header)
 	if resp.StatusCode != http.StatusSwitchingProtocols || resp.Header.Get("Sec-WebSocket-Accept") != accept(key) {
 		return nil, errors.New("the server answered ", resp.Status)
 	}
-	return &Conn{Conn: conn, reader: reader, client: true, firefox: firefox}, nil
+	c := &Conn{Conn: conn, reader: reader, client: true, firefox: firefox}
+	c.touch()
+	return c, nil
 }
 
 func request(uri string, header http.Header, order []string) []byte {
@@ -124,5 +126,7 @@ func Upgrade(w http.ResponseWriter, r *http.Request, protocol string) (*Conn, er
 		conn.Close()
 		return nil, err
 	}
-	return &Conn{Conn: conn, reader: rw.Reader}, nil
+	c := &Conn{Conn: conn, reader: rw.Reader}
+	c.touch()
+	return c, nil
 }

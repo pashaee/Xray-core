@@ -50,6 +50,21 @@ type Conn struct {
 	writing   sync.Mutex
 	closed    bool // for writing
 	answering atomic.Bool
+
+	lastActivity atomic.Int64 // unix nano of the last successfully read frame
+}
+
+func (c *Conn) touch() {
+	c.lastActivity.Store(time.Now().UnixNano())
+}
+
+// LastActivity returns the time of the last successfully read frame.
+func (c *Conn) LastActivity() time.Time {
+	ns := c.lastActivity.Load()
+	if ns == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
 }
 
 // Read returns io.EOF after a close frame of a normal end.
@@ -142,6 +157,7 @@ func (c *Conn) nextFrame() error {
 			fallthrough
 		case opContinuation:
 			c.left, c.fin = size, first&finBit != 0
+			c.touch()
 			return nil
 		}
 		if size > 125 {
@@ -152,9 +168,12 @@ func (c *Conn) nextFrame() error {
 			return unexpectedEOF(err)
 		}
 		xor(payload, c.mask)
+		c.touch()
 		switch first & 0xf {
 		case opPing:
 			c.answer(opPong, payload)
+		case opPong:
+			// Payload is discarded; touch above already recorded the activity.
 		case opClose:
 			c.answer(opClose, payload)
 			if size >= 2 && binary.BigEndian.Uint16(payload) != 1000 {
