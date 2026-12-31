@@ -19,6 +19,7 @@ type connection struct {
 	reader     io.Reader
 	remoteAddr net.Addr
 	keepalive  *task.Periodic
+	watchdog   *task.Periodic
 }
 
 func NewConnection(conn *websocket.Conn, remoteAddr net.Addr, extraReader io.Reader, heartbeatPeriod uint32) *connection {
@@ -45,17 +46,29 @@ func newConnection(conn *websocket.Conn, remoteAddr net.Addr, extraReader io.Rea
 					c.Close()
 					return err
 				}
-				if idleTimeout > 0 {
-					if last := conn.LastActivity(); !last.IsZero() && time.Since(last) > idleTimeout {
-						errors.LogInfo(context.Background(), "websocket: closing idle connection (no inbound activity) for ", remoteAddr)
-						c.Close()
-						return errors.New("idle timeout")
-					}
-				}
 				return nil
 			},
 		}
 		c.keepalive.Start()
+	}
+	if heartbeatPeriod > 0 && idleTimeout > 0 {
+		// The idle watchdog runs as its own task so a blocked ping write cannot starve it.
+		checkInterval := idleTimeout / 2
+		if idleTimeout >= 30*time.Second && checkInterval < 15*time.Second {
+			checkInterval = 15 * time.Second
+		}
+		c.watchdog = &task.Periodic{
+			Interval: checkInterval,
+			Execute: func() error {
+				if last := conn.LastActivity(); !last.IsZero() && time.Since(last) > idleTimeout {
+					errors.LogInfo(context.Background(), "websocket: closing idle connection (no inbound activity) for ", remoteAddr)
+					c.Close()
+					return errors.New("idle timeout")
+				}
+				return nil
+			},
+		}
+		c.watchdog.Start()
 	}
 	return c
 }
@@ -66,7 +79,18 @@ func (c *connection) Read(b []byte) (int, error) {
 
 func (c *connection) Close() error {
 	common.CloseIfExists(c.keepalive)
-	return c.Conn.Close()
+	common.CloseIfExists(c.watchdog)
+	done := make(chan error, 1)
+	go func() { done <- c.Conn.Close() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(100 * time.Millisecond):
+		// A blocked write (e.g. a ping stuck on a dead peer) holds the write mutex;
+		// force the underlying transport closed so the close frame cannot deadlock.
+		_ = c.Conn.Conn.Close()
+		return <-done
+	}
 }
 
 func (c *connection) RemoteAddr() net.Addr {

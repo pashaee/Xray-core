@@ -228,6 +228,107 @@ func TestIdleWatchdogDisabledWhenHeartbeatOff(t *testing.T) {
 	}
 }
 
+// pipeListener hands out pre-made net.Conn values (net.Pipe ends) to an http.Server.
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newPipeListener() *pipeListener {
+	return &pipeListener{conns: make(chan net.Conn), closed: make(chan struct{})}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}
+}
+
+// signalWriteConn signals the first Write after armed is set, then delegates to the pipe.
+type signalWriteConn struct {
+	net.Conn
+	armed   atomic.Bool
+	started chan struct{}
+	once    sync.Once
+}
+
+func (c *signalWriteConn) Write(b []byte) (int, error) {
+	if c.armed.Load() {
+		c.once.Do(func() { close(c.started) })
+	}
+	return c.Conn.Write(b)
+}
+
+// TestWatchdogClosesWhilePingWriteBlocked is the phase-3 M1 regression test.
+// With net.Pipe the server's ping write blocks forever because the client never reads.
+// The idle watchdog must be an independent task so it still closes the connection at the
+// idle threshold, which in turn unblocks the stuck write.
+func TestWatchdogClosesWhilePingWriteBlocked(t *testing.T) {
+	clientRaw, serverRaw := net.Pipe()
+	sw := &signalWriteConn{Conn: serverRaw, started: make(chan struct{})}
+	pl := newPipeListener()
+	serverCh := make(chan *ws.Conn, 1)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := ws.Upgrade(w, r, "")
+		if err != nil {
+			return
+		}
+		serverCh <- c
+	}))
+	srv.Listener = pl
+	srv.Start()
+	defer srv.Close()
+
+	go func() { pl.conns <- sw }()
+
+	client, err := ws.Client(context.Background(), clientRaw, "/", http.Header{"Host": {"example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	server := <-serverCh
+
+	// From now on the client never reads, so the server's ping write blocks on the pipe.
+	sw.armed.Store(true)
+
+	c := newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 50*time.Millisecond, 150*time.Millisecond)
+	defer c.Close()
+
+	select {
+	case <-sw.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server ping write never started")
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Read(make([]byte, 1))
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected read error after watchdog closed the connection")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchdog did not close connection while ping write was blocked")
+	}
+}
+
 // TestAbruptTCPCloseReleasesGoroutines verifies that an abrupt TCP cut (no WS close frame)
 // tears down the connection and its periodic tasks, returning the goroutine count to baseline.
 func TestAbruptTCPCloseReleasesGoroutines(t *testing.T) {
