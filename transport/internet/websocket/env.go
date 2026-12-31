@@ -13,7 +13,7 @@ import (
 const (
 	defaultHeartbeatSeconds        = 30
 	defaultIdleTimeoutSeconds      = 120
-	defaultReadHeaderTimeoutSecond = 30
+	defaultReadHeaderTimeoutSecond = 90
 	defaultHeartbeatJitterPercent  = 20
 	maxHeartbeatJitterPercent      = 50
 )
@@ -72,7 +72,9 @@ func resolveIdleTimeout(heartbeat time.Duration, ctx context.Context) time.Durat
 }
 
 // resolveReadHeaderTimeout returns the effective HTTP ReadHeaderTimeout of the WS server.
-// Unset or invalid -> 30s; >0 -> that value; 0 -> no timeout (with warning); 4 -> legacy behavior.
+// Unset or invalid -> 90s; >0 -> that value; 0 -> no timeout (with warning); 4 -> legacy behavior.
+// 90s is comfortably above cloudflared's default 30s keepAliveTimeout so cloudflared always
+// closes idle origin connections first, removing the boundary race.
 func resolveReadHeaderTimeout(ctx context.Context) time.Duration {
 	timeout := envSeconds(readHeaderTimeoutEnv, defaultReadHeaderTimeoutSecond, ctx, "XRAY_WS_READ_HEADER_TIMEOUT_SECONDS")
 	if timeout == 0 {

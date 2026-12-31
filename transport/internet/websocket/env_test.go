@@ -55,12 +55,12 @@ func TestResolveReadHeaderTimeout(t *testing.T) {
 		envSet bool
 		want   time.Duration
 	}{
-		{name: "unset default 30", want: 30 * time.Second},
+		{name: "unset default 90", want: 90 * time.Second},
 		{name: "positive", env: "12", envSet: true, want: 12 * time.Second},
 		{name: "zero disables", env: "0", envSet: true, want: 0},
 		{name: "legacy 4", env: "4", envSet: true, want: 4 * time.Second},
-		{name: "invalid falls back 30", env: "xyz", envSet: true, want: 30 * time.Second},
-		{name: "negative falls back 30", env: "-1", envSet: true, want: 30 * time.Second},
+		{name: "invalid falls back 90", env: "xyz", envSet: true, want: 90 * time.Second},
+		{name: "negative falls back 90", env: "-1", envSet: true, want: 90 * time.Second},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
