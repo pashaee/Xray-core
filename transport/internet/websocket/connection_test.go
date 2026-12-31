@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -223,5 +225,77 @@ func TestIdleWatchdogDisabledWhenHeartbeatOff(t *testing.T) {
 	case err := <-closed:
 		t.Fatalf("connection closed with heartbeat disabled: %v", err)
 	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+// TestAbruptTCPCloseReleasesGoroutines verifies that an abrupt TCP cut (no WS close frame)
+// tears down the connection and its periodic tasks, returning the goroutine count to baseline.
+func TestAbruptTCPCloseReleasesGoroutines(t *testing.T) {
+	runtime.GC()
+	baseline := runtime.NumGoroutine()
+
+	client, server, _, cleanup := newTestWSPair(t)
+	c := newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 50*time.Millisecond, 0)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Read(make([]byte, 1))
+		done <- err
+	}()
+
+	// Abrupt TCP cut: close the raw socket without sending a WebSocket close frame.
+	client.Conn.Close()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected read error after abrupt TCP close")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("read did not return after abrupt TCP close")
+	}
+	c.Close()
+	cleanup()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		runtime.GC()
+		if runtime.NumGoroutine() <= baseline+2 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("goroutine leak: baseline=%d now=%d", baseline, runtime.NumGoroutine())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestConcurrentCloseNoPanic calls Close concurrently from many goroutines while the
+// heartbeat and idle watchdog tasks are running; it must not panic or deadlock.
+func TestConcurrentCloseNoPanic(t *testing.T) {
+	_, server, _, cleanup := newTestWSPair(t)
+	defer cleanup()
+
+	c := newServerConnection(server, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}, nil, 50*time.Millisecond, 150*time.Millisecond)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.Close()
+		}()
+	}
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("concurrent Close deadlocked")
 	}
 }

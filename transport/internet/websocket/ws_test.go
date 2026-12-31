@@ -129,6 +129,10 @@ func Test_listenWSAndDial_TLS(t *testing.T) {
 	start := time.Now()
 
 	ct, ctHash := cert.MustGenerate(nil, cert.CommonName("localhost"))
+	// OneTimeLoading avoids the pre-existing upstream OCSP-ticker data race in
+	// transport/internet/tls (out of scope for this branch); the test only needs a static cert.
+	parsedCert := tls.ParseCertificate(ct)
+	parsedCert.OneTimeLoading = true
 
 	streamSettings := &internet.MemoryStreamConfig{
 		ProtocolName: "websocket",
@@ -137,7 +141,7 @@ func Test_listenWSAndDial_TLS(t *testing.T) {
 		},
 		SecurityType: "tls",
 		SecuritySettings: &tls.Config{
-			Certificate:          []*tls.Certificate{tls.ParseCertificate(ct)},
+			Certificate:          []*tls.Certificate{parsedCert},
 			PinnedPeerCertSha256: [][]byte{ctHash[:]},
 		},
 	}
