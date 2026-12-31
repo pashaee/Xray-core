@@ -122,7 +122,7 @@ func ListenWS(ctx context.Context, address net.Address, port net.Port, streamSet
 			ln:             l,
 			socketSettings: streamSettings.SocketSettings,
 		},
-		ReadHeaderTimeout: time.Second * 4,
+		ReadHeaderTimeout: resolveReadHeaderTimeout(ctx),
 		MaxHeaderBytes:    8192,
 	}
 

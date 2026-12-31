@@ -11,11 +11,13 @@ import (
 )
 
 const (
-	defaultHeartbeatSeconds = 30
+	defaultHeartbeatSeconds        = 30
+	defaultReadHeaderTimeoutSecond = 30
 )
 
 var (
-	heartbeatEnv = platform.NewEnvFlag("xray.ws.heartbeat.seconds")
+	heartbeatEnv       = platform.NewEnvFlag("xray.ws.heartbeat.seconds")
+	readHeaderTimeoutEnv = platform.NewEnvFlag("xray.ws.read.header.timeout.seconds")
 )
 
 const envNotSet = "\x00NOT_SET"
@@ -43,4 +45,14 @@ func resolveHeartbeatPeriod(configPeriod uint32, ctx context.Context) time.Durat
 		return time.Duration(configPeriod) * time.Second
 	}
 	return envSeconds(heartbeatEnv, defaultHeartbeatSeconds, ctx, "XRAY_WS_HEARTBEAT_SECONDS")
+}
+
+// resolveReadHeaderTimeout returns the effective HTTP ReadHeaderTimeout of the WS server.
+// Unset or invalid -> 30s; >0 -> that value; 0 -> no timeout (with warning); 4 -> legacy behavior.
+func resolveReadHeaderTimeout(ctx context.Context) time.Duration {
+	timeout := envSeconds(readHeaderTimeoutEnv, defaultReadHeaderTimeoutSecond, ctx, "XRAY_WS_READ_HEADER_TIMEOUT_SECONDS")
+	if timeout == 0 {
+		errors.LogWarning(ctx, "websocket: XRAY_WS_READ_HEADER_TIMEOUT_SECONDS=0 disables ReadHeaderTimeout (slowloris risk on non-loopback)")
+	}
+	return timeout
 }
