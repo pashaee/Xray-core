@@ -13,7 +13,6 @@ import (
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
-	http_proto "github.com/xtls/xray-core/common/protocol/http"
 	"github.com/xtls/xray-core/common/websocket"
 	"github.com/xtls/xray-core/transport/internet"
 	v2tls "github.com/xtls/xray-core/transport/internet/tls"
@@ -24,6 +23,7 @@ type requestHandler struct {
 	path           string
 	ln             *Listener
 	socketSettings *internet.SocketConfig
+	trustCF        bool
 }
 
 var replacer = strings.NewReplacer("+", "-", "/", "_", "=", "")
@@ -60,20 +60,22 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 	if h.socketSettings != nil {
 		trustedXFF = h.socketSettings.TrustedXForwardedFor
 	}
-	remoteAddr = http_proto.ApplyTrustedXForwardedFor(request.Header, trustedXFF, remoteAddr)
+	remoteAddr = resolveClientAddr(request.Header, trustedXFF, remoteAddr, h.trustCF)
 
 	// The upgraded connection outlives ServeHTTP and its request context.
 	connCtx := internet.CaptureOriginalDestination(h.ln.ctx, conn.Conn, h.socketSettings)
-	h.ln.addConn(connCtx, NewConnection(conn, remoteAddr, extraReader, h.ln.config.HeartbeatPeriod))
+	h.ln.addConn(connCtx, newServerConnection(conn, remoteAddr, extraReader, h.ln.heartbeatPeriod, h.ln.idleTimeout))
 }
 
 type Listener struct {
 	sync.Mutex
-	ctx      context.Context
-	server   http.Server
-	listener net.Listener
-	config   *Config
-	addConn  internet.ConnHandler
+	ctx             context.Context
+	server          http.Server
+	listener        net.Listener
+	config          *Config
+	addConn         internet.ConnHandler
+	heartbeatPeriod time.Duration
+	idleTimeout     time.Duration
 }
 
 func ListenWS(ctx context.Context, address net.Address, port net.Port, streamSettings *internet.MemoryStreamConfig, addConn internet.ConnHandler) (internet.Listener, error) {
@@ -83,6 +85,9 @@ func ListenWS(ctx context.Context, address net.Address, port net.Port, streamSet
 	}
 	wsSettings := streamSettings.ProtocolSettings.(*Config)
 	l.config = wsSettings
+	l.heartbeatPeriod = resolveHeartbeatPeriod(wsSettings.HeartbeatPeriod, ctx)
+	l.idleTimeout = resolveIdleTimeout(l.heartbeatPeriod, ctx)
+	errors.LogInfo(ctx, "websocket: heartbeat period ", l.heartbeatPeriod, ", idle timeout ", l.idleTimeout)
 	if l.config != nil {
 		if streamSettings.SocketSettings == nil {
 			streamSettings.SocketSettings = &internet.SocketConfig{}
@@ -121,6 +126,7 @@ func ListenWS(ctx context.Context, address net.Address, port net.Port, streamSet
 			path:           wsSettings.GetNormalizedPath(),
 			ln:             l,
 			socketSettings: streamSettings.SocketSettings,
+			trustCF:        trustCFIPEnabled(),
 		},
 		ReadHeaderTimeout: resolveReadHeaderTimeout(ctx),
 		MaxHeaderBytes:    8192,

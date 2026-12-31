@@ -12,12 +12,15 @@ import (
 
 const (
 	defaultHeartbeatSeconds        = 30
+	defaultIdleTimeoutSeconds      = 120
 	defaultReadHeaderTimeoutSecond = 30
 )
 
 var (
 	heartbeatEnv       = platform.NewEnvFlag("xray.ws.heartbeat.seconds")
+	idleTimeoutEnv     = platform.NewEnvFlag("xray.ws.idle.timeout.seconds")
 	readHeaderTimeoutEnv = platform.NewEnvFlag("xray.ws.read.header.timeout.seconds")
+	trustCFIPEnv       = platform.NewEnvFlag("xray.ws.trust.cf.ip")
 )
 
 const envNotSet = "\x00NOT_SET"
@@ -47,6 +50,24 @@ func resolveHeartbeatPeriod(configPeriod uint32, ctx context.Context) time.Durat
 	return envSeconds(heartbeatEnv, defaultHeartbeatSeconds, ctx, "XRAY_WS_HEARTBEAT_SECONDS")
 }
 
+// resolveIdleTimeout returns the effective inbound-inactivity watchdog threshold.
+// It is disabled when heartbeats are disabled or when the env value is 0.
+// Values below 2x heartbeat are clamped to 2x heartbeat.
+func resolveIdleTimeout(heartbeat time.Duration, ctx context.Context) time.Duration {
+	if heartbeat <= 0 {
+		return 0
+	}
+	idle := envSeconds(idleTimeoutEnv, defaultIdleTimeoutSeconds, ctx, "XRAY_WS_IDLE_TIMEOUT_SECONDS")
+	if idle <= 0 {
+		return 0
+	}
+	if minIdle := 2 * heartbeat; idle < minIdle {
+		errors.LogWarning(ctx, "websocket: XRAY_WS_IDLE_TIMEOUT_SECONDS (", idle, ") is less than 2x heartbeat (", minIdle, "); clamping to ", minIdle)
+		idle = minIdle
+	}
+	return idle
+}
+
 // resolveReadHeaderTimeout returns the effective HTTP ReadHeaderTimeout of the WS server.
 // Unset or invalid -> 30s; >0 -> that value; 0 -> no timeout (with warning); 4 -> legacy behavior.
 func resolveReadHeaderTimeout(ctx context.Context) time.Duration {
@@ -55,4 +76,15 @@ func resolveReadHeaderTimeout(ctx context.Context) time.Duration {
 		errors.LogWarning(ctx, "websocket: XRAY_WS_READ_HEADER_TIMEOUT_SECONDS=0 disables ReadHeaderTimeout (slowloris risk on non-loopback)")
 	}
 	return timeout
+}
+
+// trustCFIPEnabled reports whether CF-Connecting-IP / X-Forwarded-For extraction is enabled.
+func trustCFIPEnabled() bool {
+	raw := trustCFIPEnv.GetValue(func() string { return "" })
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }

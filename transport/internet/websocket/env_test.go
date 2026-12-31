@@ -37,6 +37,7 @@ func TestResolveHeartbeatPeriod(t *testing.T) {
 				t.Setenv("XRAY_WS_HEARTBEAT_SECONDS", tc.env)
 			} else {
 				t.Setenv("XRAY_WS_HEARTBEAT_SECONDS", "")
+				// t.Setenv cannot unset; use a value that is not set via os.Unsetenv in a helper.
 				unsetEnv(t, "XRAY_WS_HEARTBEAT_SECONDS")
 			}
 			if got := resolveHeartbeatPeriod(tc.config, ctx); got != tc.want {
@@ -46,30 +47,31 @@ func TestResolveHeartbeatPeriod(t *testing.T) {
 	}
 }
 
-func TestResolveReadHeaderTimeout(t *testing.T) {
+func TestResolveIdleTimeout(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
-		name   string
-		env    string
-		envSet bool
-		want   time.Duration
+		name      string
+		heartbeat time.Duration
+		env       string
+		envSet    bool
+		want      time.Duration
 	}{
-		{name: "unset default 30", want: 30 * time.Second},
-		{name: "positive", env: "12", envSet: true, want: 12 * time.Second},
-		{name: "zero disables", env: "0", envSet: true, want: 0},
-		{name: "legacy 4", env: "4", envSet: true, want: 4 * time.Second},
-		{name: "invalid falls back 30", env: "xyz", envSet: true, want: 30 * time.Second},
-		{name: "negative falls back 30", env: "-1", envSet: true, want: 30 * time.Second},
+		{name: "default 120", heartbeat: 30 * time.Second, want: 120 * time.Second},
+		{name: "env zero disables", heartbeat: 30 * time.Second, env: "0", envSet: true, want: 0},
+		{name: "env positive", heartbeat: 30 * time.Second, env: "200", envSet: true, want: 200 * time.Second},
+		{name: "clamp below 2x heartbeat", heartbeat: 30 * time.Second, env: "10", envSet: true, want: 60 * time.Second},
+		{name: "heartbeat disabled disables watchdog", heartbeat: 0, env: "120", envSet: true, want: 0},
+		{name: "invalid falls back 120", heartbeat: 30 * time.Second, env: "abc", envSet: true, want: 120 * time.Second},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.envSet {
-				t.Setenv("XRAY_WS_READ_HEADER_TIMEOUT_SECONDS", tc.env)
+				t.Setenv("XRAY_WS_IDLE_TIMEOUT_SECONDS", tc.env)
 			} else {
-				unsetEnv(t, "XRAY_WS_READ_HEADER_TIMEOUT_SECONDS")
+				unsetEnv(t, "XRAY_WS_IDLE_TIMEOUT_SECONDS")
 			}
-			if got := resolveReadHeaderTimeout(ctx); got != tc.want {
-				t.Fatalf("resolveReadHeaderTimeout = %v, want %v", got, tc.want)
+			if got := resolveIdleTimeout(tc.heartbeat, ctx); got != tc.want {
+				t.Fatalf("resolveIdleTimeout(%v) = %v, want %v", tc.heartbeat, got, tc.want)
 			}
 		})
 	}
