@@ -65,9 +65,33 @@
 - [ ] قفل گوشی ۵ دقیقه → اتصال بعد از بازکردن زنده باشد یا با یک ping بازیافت شود.
 - [ ] سوئیچ WiFi↔LTE → heartbeat شکست بخورد، اتصال بسته و کلاینت reconnect کند.
 - [ ] دانلود طولانی (>۵ دقیقه) → بدون قطع idle.
-- [ ] خط لاگ تجمیعی M4 را ببینید:
-  `websocket: stats active=.. closed{ping=..,idle=..,normal=..} pings=.. pongs=..`
+- [ ] خط لاگ تجمیعی M4/N1 را ببینید:
+  `websocket: stats active=.. closed{ping=..,idle=..,normal=..} pings=.. pongs=.. goroutines=.. rejected{path=..,host=..,upgrade=..}`
   - `active` باید با تعداد اتصال‌های واقعی هم‌خوان باشد.
   - `pings` و `pongs` باید هم‌راستا رشد کنند.
   - برای کاربر سالم، `closed.idle` نباید بالا برود.
+  - `goroutines` کل پروسه است (نه per-listener)؛ باید بعد از اختلال سراسری به baseline برگردد.
+  - `rejected.path/host/upgrade` باید نزدیک ۰ بماند؛ رشد = اسکن یا کلاینت/کانفیگ اشتباه.
 - [ ] دقت آمار آنلاین پنل (3x-ui) → IP واقعی کاربر به‌جای `127.0.0.1` (با `XRAY_WS_TRUST_CF_IP=1`).
+
+## ۶) پایش Soak (canary ۴۸ تا ۷۲ ساعت)
+
+هدف: اطمینان از نبود نشتی goroutine/RSS و رفتار سالم heartbeat/واچ‌داگ زیر بار واقعی، قبل از جایگزینی گسترده. این پایش روی instance canary (بخش ۱) با `XRAY_WS_STATS_LOG_SECONDS=60` انجام شود.
+
+### چه چیزی را در هر خط stats چک کنیم
+
+| شاخص | وضعیت سالم | هشدار | اقدام |
+|------|-------------|-------|-------|
+| `pings` ≈ `pongs` | اختلاف کوچک و ثابت (pingهای در پرواز) | اختلاف پیوسته بزرگ‌شونده | ابتدا `XRAY_WS_HEARTBEAT_JITTER_PERCENT=0` را تست کنید؛ اگر ادامه داشت `XRAY_WS_HEARTBEAT_SECONDS=0` (خاموش‌کردن heartbeat) |
+| `closed.idle` | برای کاربر سالم تقریباً ۰ | رشد پیوسته در ساعات اوج | بررسی لاگ debug کلاینت‌ها؛ اگر کلاینت‌های غیراستاندارد pong نمی‌دهند `XRAY_WS_IDLE_TIMEOUT_SECONDS=0` یا افزایش مقدار |
+| `closed.ping` | کم و متناسب با قطعی شبکه | جهش ناگهانی | بررسی مسیر/cloudflared؛ در صورت نیاز `XRAY_WS_HEARTBEAT_SECONDS=0` |
+| `active` | با تعداد واقعی اتصال‌ها هم‌خوان | اختلاف پایدار با آمار پنل | بررسی بستن‌های ناقص؛ در صورت نیاز `XRAY_WS_HEARTBEAT_SECONDS=0` و مشاهده مجدد |
+| `goroutines` | بعد از هر اختلال سراسری (restart کلاینت‌ها/قطعی شبکه) به baseline برمی‌گردد | رشد پله‌ای و برنگشتن به baseline | `XRAY_WS_HEARTBEAT_SECONDS=0`؛ اگر ادامه داشت rollback binary |
+| RSS پروسه | بدون روند صعودی در ۴۸–۷۲ ساعت | رشد پیوسته و بی‌بازگشت | `XRAY_WS_HEARTBEAT_SECONDS=0`؛ بررسی heap/goroutine؛ در صورت ادامه rollback binary |
+| `rejected.path/host/upgrade` | نزدیک ۰ | رشد مداوم | بررسی اسکن/کانفیگ کلاینت؛ نیازی به تغییر env نیست |
+
+### روش ثبت
+
+- هر ۱ دقیقه خط stats را از لاگ هسته بردارید (یا هر ۵ دقیقه با `XRAY_WS_STATS_LOG_SECONDS=300`).
+- حداقل یک اختلال عمدی (restart کلاینت یا قطعی کوتاه شبکه) در بازه ۴۸–۷۲ ساعت ایجاد کنید و برگشت `goroutines` به baseline و ثبات RSS را ثبت کنید.
+- در پایان بازه، جدول بالا را با اعداد واقعی پر کنید و تصمیم جایگزینی گسترده را بگیرید.
