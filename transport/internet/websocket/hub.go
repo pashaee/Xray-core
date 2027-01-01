@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"io"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -30,12 +31,14 @@ var replacer = strings.NewReplacer("+", "-", "/", "_", "=", "")
 
 func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if len(h.host) > 0 && !internet.IsValidHTTPHost(request.Host, h.host) {
-		errors.LogInfo(h.ln.ctx, "failed to validate host, request:", request.Host, ", config:", h.host)
+		rejectedHost.Add(1)
+		errors.LogDebug(h.ln.ctx, "failed to validate host, request:", request.Host, ", config:", h.host)
 		writer.WriteHeader(http.StatusNotFound)
 		return
 	}
 	if request.URL.Path != h.path {
-		errors.LogInfo(h.ln.ctx, "failed to validate path, request:", request.URL.Path, ", config:", h.path)
+		rejectedPath.Add(1)
+		errors.LogDebug(h.ln.ctx, "failed to validate path, request:", request.URL.Path, ", config:", h.path)
 		writer.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -51,7 +54,8 @@ func (h *requestHandler) ServeHTTP(writer http.ResponseWriter, request *http.Req
 
 	conn, err := websocket.Upgrade(writer, request, protocol)
 	if err != nil {
-		errors.LogInfoInner(h.ln.ctx, err, "failed to convert to WebSocket connection")
+		rejectedUpgrade.Add(1)
+		errors.LogDebugInner(h.ln.ctx, err, "failed to convert to WebSocket connection")
 		return
 	}
 
@@ -161,9 +165,8 @@ func (ln *Listener) logStatsLoop(interval time.Duration) {
 			return
 		case <-ticker.C:
 			active, ping, idle, normal, pings, pongs := statsSnapshot()
-			errors.LogInfo(ln.ctx, "websocket: stats active=", active,
-				" closed{ping=", ping, ",idle=", idle, ",normal=", normal, "}",
-				" pings=", pings, " pongs=", pongs)
+			rejPath, rejHost, rejUpgrade := rejectedSnapshot()
+			errors.LogInfo(ln.ctx, statsLogLine(active, ping, idle, normal, pings, pongs, rejPath, rejHost, rejUpgrade, runtime.NumGoroutine()))
 		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -537,5 +538,74 @@ func TestStatsPingsAndPongs(t *testing.T) {
 	<-readDone
 	if active, _, _, _, _, _ := statsSnapshot(); active != 0 {
 		t.Fatalf("active gauge after close = %d, want 0", active)
+	}
+}
+
+func newTestRequestHandler(host, path string) *requestHandler {
+	return &requestHandler{host: host, path: path, ln: &Listener{ctx: context.Background()}}
+}
+
+// TestRejectedHandshakeCounters verifies the N1 rejected counters increment for the
+// three rejection paths in ServeHTTP while the HTTP responses stay unchanged.
+func TestRejectedHandshakeCounters(t *testing.T) {
+	resetStatsForTest()
+	t.Cleanup(resetStatsForTest)
+
+	h := newTestRequestHandler("good.example.com", "/ws")
+
+	// 1) host mismatch -> 404
+	req := httptest.NewRequest(http.MethodGet, "http://bad.example.com/ws", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("host mismatch status = %d, want 404", rec.Code)
+	}
+	if _, host, _ := rejectedSnapshot(); host != 1 {
+		t.Fatalf("rejectedHost = %d, want 1", host)
+	}
+
+	// 2) path mismatch -> 404
+	req = httptest.NewRequest(http.MethodGet, "http://good.example.com/other", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("path mismatch status = %d, want 404", rec.Code)
+	}
+	if path, _, _ := rejectedSnapshot(); path != 1 {
+		t.Fatalf("rejectedPath = %d, want 1", path)
+	}
+
+	// 3) failed upgrade (valid host/path, not a WebSocket handshake) -> 400
+	req = httptest.NewRequest(http.MethodGet, "http://good.example.com/ws", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("failed upgrade status = %d, want 400", rec.Code)
+	}
+	if _, _, upgrade := rejectedSnapshot(); upgrade != 1 {
+		t.Fatalf("rejectedUpgrade = %d, want 1", upgrade)
+	}
+
+	path, host, upgrade := rejectedSnapshot()
+	if path != 1 || host != 1 || upgrade != 1 {
+		t.Fatalf("rejected counters = path:%d host:%d upgrade:%d, want 1/1/1", path, host, upgrade)
+	}
+}
+
+// TestStatsLogLineIncludesNewFields verifies the aggregated stats line carries the
+// N1 fields: process-wide goroutines and rejected handshake counters.
+func TestStatsLogLineIncludesNewFields(t *testing.T) {
+	line := statsLogLine(3, 1, 2, 4, 10, 9, 5, 6, 7, 42)
+	for _, want := range []string{
+		"active=3",
+		"closed{ping=1,idle=2,normal=4}",
+		"pings=10",
+		"pongs=9",
+		"goroutines=42",
+		"rejected{path=5,host=6,upgrade=7}",
+	} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("stats log line %q missing %q", line, want)
+		}
 	}
 }
