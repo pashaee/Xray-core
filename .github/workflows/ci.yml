@@ -44,23 +44,25 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: resources
-          key: xray-geodat-
+          key: xray-geodat-20261231231936
 
       - name: Ensure Geodata Assets
         run: |
           [ -d 'resources' ] || mkdir resources
-          # Upstream release layout: geoip/geoip-lite.dat -> resources/geoip.dat
-          # and geosite/geosite.dat -> resources/geosite.dat (see scheduled-assets-update.yml).
-          LIST=('geoip/geoip-lite geoip' 'geosite/geosite geosite')
+          # Pinned to a fixed Xray-rules-dat release tag so CI stays green even if
+          # the moving `release` branch changes. Hash is fetched from the same tag.
+          RULES_TAG="20261231231936"
+          BASE="https://github.com/XTLS/Xray-rules-dat/releases/download/${RULES_TAG}"
+          LIST=('geoip-lite geoip' 'geosite geosite')
           for i in "${LIST[@]}"; do
             INFO=($i)
             SRC="${INFO[0]}.dat"
             FILE_NAME="${INFO[1]}.dat"
-            HASH="$(curl -fsSL "https://raw.githubusercontent.com/XTLS/Xray-rules-dat/release/${SRC}.sha256sum" | awk -F ' ' '{print $1}')"
+            HASH="$(curl -fsSL "${BASE}/${SRC}.sha256sum" | awk -F ' ' '{print $1}')"
             if [ -s "./resources/${FILE_NAME}" ] && [ "$(sha256sum "./resources/${FILE_NAME}" | awk -F ' ' '{print $1}')" == "${HASH}" ]; then
               continue
             fi
-            curl -fsSL "https://raw.githubusercontent.com/XTLS/Xray-rules-dat/release/${SRC}" -o "./resources/${FILE_NAME}"
+            curl -fsSL "${BASE}/${SRC}" -o "./resources/${FILE_NAME}"
             [ "$(sha256sum "./resources/${FILE_NAME}" | awk -F ' ' '{print $1}')" == "${HASH}" ] || { echo "HASH mismatch for ${FILE_NAME}"; exit 1; }
           done
 

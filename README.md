@@ -1,5 +1,35 @@
 # Project X
 
+> **Unofficial fork** — VLESS+WS behind cloudflared for Iran network conditions.
+> Based on upstream Xray-core **v26.12.31**. Not affiliated with Project X / XTLS.
+
+## Fork changes (server-side WebSocket)
+
+- Server-side WS heartbeat: default 30s with ±20% jitter (`XRAY_WS_HEARTBEAT_SECONDS`, `XRAY_WS_HEARTBEAT_JITTER_PERCENT`).
+- Independent idle watchdog: default 120s (`XRAY_WS_IDLE_TIMEOUT_SECONDS`).
+- `ReadHeaderTimeout`: default 90s (`XRAY_WS_READ_HEADER_TIMEOUT_SECONDS`).
+- Optional `CF-Connecting-IP` / XFF client-IP extraction (`XRAY_WS_TRUST_CF_IP`) and periodic stats logging (`XRAY_WS_STATS_LOG_SECONDS`).
+
+### Environment variables
+
+| Variable | Default | Rollback / disable |
+|---|---|---|
+| `XRAY_WS_HEARTBEAT_SECONDS` | `30` | `0` → no server ping (old behavior) |
+| `XRAY_WS_HEARTBEAT_JITTER_PERCENT` | `20` | `0` → fixed interval (valid 0..50) |
+| `XRAY_WS_IDLE_TIMEOUT_SECONDS` | `120` | `0` → watchdog off |
+| `XRAY_WS_READ_HEADER_TIMEOUT_SECONDS` | `90` | `0` → no timeout (slowloris risk); `4` → old behavior |
+| `XRAY_WS_TRUST_CF_IP` | off | any value other than `1/true/yes/on` → off |
+| `XRAY_WS_STATS_LOG_SECONDS` | `300` | `0` → periodic stats log off |
+
+### Warnings
+
+- Panel core-update overwrites this binary. Re-deploy the fork binary after any panel-driven core update.
+- Enable `XRAY_WS_TRUST_CF_IP` only when IP-Limit is disabled or set high; otherwise all clients appear as the same loopback/CF address.
+
+### License
+
+MPL-2.0, same as upstream. See [LICENSE](LICENSE).
+
 [Project X](https://github.com/XTLS) originates from XTLS protocol, providing a set of network tools such as [Xray-core](https://github.com/XTLS/Xray-core) and [REALITY](https://github.com/XTLS/REALITY).
 
 ## Sponsors
